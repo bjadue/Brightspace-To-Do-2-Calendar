@@ -18,7 +18,7 @@ function exportToICS(items) {
         return date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
     };
 
-    let icsContent = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Brightspace To-Do Exporter//EN\r\n";
+    let icsContent = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//D2L To-Do to Calendar//EN\r\n";
 
     items.forEach(item => {
         const startDate = formatDateForICS(item.startDateTime || item.dueDate);
@@ -30,7 +30,7 @@ function exportToICS(items) {
         if (item.assLink) {
             icsContent += `\\nLink: ${escapeICS(item.assLink)}`;
         }
-        icsContent += `LOCATION:${escapeICS(item.courName)}\r\n`;
+        icsContent += `\r\nLOCATION:${escapeICS(item.courName)}\r\n`;
         if (startDate && endDate) {
             icsContent += `DTSTART:${startDate}\r\n`;
             icsContent += `DTEND:${endDate}\r\n`;

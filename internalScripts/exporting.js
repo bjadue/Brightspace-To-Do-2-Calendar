@@ -185,13 +185,15 @@ function formatTaskDue(item) {
     return `${yyyy}-${mm}-${dd}T00:00:00.000Z`;
 }
 
-async function exportToGoogleTasks(items, requestedListTitle) {
+async function exportToGoogleTasks(items, requestedListTitle, notifyUser = true) {
     if (!Array.isArray(items) || items.length === 0) {
-        alert("Select at least one assignment to export.");
+        if (notifyUser) alert("Select at least one assignment to export.");
+        else throw new Error("No assignments are available for automatic export.");
         return;
     }
     if (typeof requestedListTitle !== "string" || !requestedListTitle.trim()) {
-        alert("Choose or enter a Google Task List name.");
+        if (notifyUser) alert("Choose or enter a Google Task List name.");
+        else throw new Error("Choose or enter a Google Task List name.");
         return;
     }
 
@@ -278,10 +280,14 @@ async function exportToGoogleTasks(items, requestedListTitle) {
         if (duplicateGroups > 0) {
             summary += ` ${duplicateGroups} assignment name(s) had multiple existing tasks; only one match was updated and the others were left unchanged.`;
         }
-        alert(summary);
+        if (notifyUser) alert(summary);
     } catch (error) {
         console.error("Google Tasks export failed:", error);
-        alert(`Export stopped after creating ${created} and updating ${updated} of ${items.length} task(s): ${error.message}`);
+        if (notifyUser) {
+            alert(`Export stopped after creating ${created} and updating ${updated} of ${items.length} task(s): ${error.message}`);
+        } else {
+            throw error;
+        }
     }
 }
 
@@ -292,7 +298,7 @@ const MICROSOFT_SCOPES = "offline_access https://graph.microsoft.com/Tasks.ReadW
 
 function getMicrosoftAuthCache() {
     return new Promise((resolve, reject) => {
-        chrome.storage.session.get(MICROSOFT_AUTH_STORAGE_KEY, (result) => {
+        chrome.storage.local.get(MICROSOFT_AUTH_STORAGE_KEY, (result) => {
             if (chrome.runtime.lastError) {
                 reject(new Error(chrome.runtime.lastError.message));
                 return;
@@ -304,7 +310,7 @@ function getMicrosoftAuthCache() {
 
 function setMicrosoftAuthCache(auth) {
     return new Promise((resolve, reject) => {
-        chrome.storage.session.set({ [MICROSOFT_AUTH_STORAGE_KEY]: auth }, () => {
+        chrome.storage.local.set({ [MICROSOFT_AUTH_STORAGE_KEY]: auth }, () => {
             if (chrome.runtime.lastError) {
                 reject(new Error(chrome.runtime.lastError.message));
                 return;
@@ -316,47 +322,12 @@ function setMicrosoftAuthCache(auth) {
 
 function clearMicrosoftAuthCache() {
     return new Promise((resolve, reject) => {
-        chrome.storage.session.remove(MICROSOFT_AUTH_STORAGE_KEY, () => {
+        chrome.storage.local.remove(MICROSOFT_AUTH_STORAGE_KEY, () => {
             if (chrome.runtime.lastError) {
                 reject(new Error(chrome.runtime.lastError.message));
                 return;
             }
             resolve();
-        });
-    });
-}
-
-function createRandomBase64Url(byteLength) {
-    const bytes = crypto.getRandomValues(new Uint8Array(byteLength));
-    let binary = "";
-    bytes.forEach((byte) => {
-        binary += String.fromCharCode(byte);
-    });
-    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-async function createCodeChallenge(verifier) {
-    const data = new TextEncoder().encode(verifier);
-    const digest = await crypto.subtle.digest("SHA-256", data);
-    let binary = "";
-    new Uint8Array(digest).forEach((byte) => {
-        binary += String.fromCharCode(byte);
-    });
-    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function launchMicrosoftAuthFlow(url) {
-    return new Promise((resolve, reject) => {
-        chrome.identity.launchWebAuthFlow({ url, interactive: true }, (responseUrl) => {
-            if (chrome.runtime.lastError) {
-                reject(new Error(chrome.runtime.lastError.message));
-                return;
-            }
-            if (!responseUrl) {
-                reject(new Error("Microsoft sign-in did not return a redirect URL."));
-                return;
-            }
-            resolve(responseUrl);
         });
     });
 }
@@ -396,60 +367,9 @@ function createMicrosoftAuthCache(tokenData, previousRefreshToken) {
     };
 }
 
-export async function connectMicrosoft() {
-    const redirectUri = chrome.identity.getRedirectURL();
-    const state = createRandomBase64Url(32);
-    const verifier = createRandomBase64Url(64);
-    const challenge = await createCodeChallenge(verifier);
-    const authorizationUrl = new URL(`${MICROSOFT_AUTHORITY}/authorize`);
-    authorizationUrl.search = new URLSearchParams({
-        client_id: MICROSOFT_CLIENT_ID,
-        response_type: "code",
-        response_mode: "query",
-        redirect_uri: redirectUri,
-        scope: MICROSOFT_SCOPES,
-        state,
-        code_challenge: challenge,
-        code_challenge_method: "S256",
-        prompt: "select_account"
-    }).toString();
-
-    const responseUrl = new URL(await launchMicrosoftAuthFlow(authorizationUrl.toString()));
-    const expectedRedirect = new URL(redirectUri);
-    if (responseUrl.origin !== expectedRedirect.origin || responseUrl.pathname !== expectedRedirect.pathname) {
-        throw new Error("Microsoft sign-in returned an unexpected redirect URL.");
-    }
-    if (responseUrl.searchParams.get("state") !== state) {
-        throw new Error("Microsoft sign-in state validation failed. Please try again.");
-    }
-    if (responseUrl.searchParams.has("error")) {
-        const description = responseUrl.searchParams.get("error_description");
-        throw new Error(description || responseUrl.searchParams.get("error"));
-    }
-
-    const code = responseUrl.searchParams.get("code");
-    if (!code) {
-        throw new Error("Microsoft sign-in did not return an authorization code.");
-    }
-
-    const tokenData = await requestMicrosoftToken({
-        client_id: MICROSOFT_CLIENT_ID,
-        grant_type: "authorization_code",
-        code,
-        redirect_uri: redirectUri,
-        code_verifier: verifier,
-        scope: MICROSOFT_SCOPES
-    });
-    await setMicrosoftAuthCache(createMicrosoftAuthCache(tokenData));
-}
-
 export async function isMicrosoftConnected() {
     const auth = await getMicrosoftAuthCache();
     return Boolean(auth?.accessToken || auth?.refreshToken);
-}
-
-export async function disconnectMicrosoft() {
-    await clearMicrosoftAuthCache();
 }
 
 async function getMicrosoftAccessToken(forceRefresh = false) {
@@ -562,13 +482,15 @@ function formatMicrosoftTaskDue(item) {
     };
 }
 
-async function exportToMicrosoftTasks(items, requestedListName) {
+async function exportToMicrosoftTasks(items, requestedListName, notifyUser = true) {
     if (!Array.isArray(items) || items.length === 0) {
-        alert("Select at least one assignment to export.");
+        if (notifyUser) alert("Select at least one assignment to export.");
+        else throw new Error("No assignments are available for automatic export.");
         return;
     }
     if (typeof requestedListName !== "string" || !requestedListName.trim()) {
-        alert("Choose or enter a Microsoft To Do list name.");
+        if (notifyUser) alert("Choose or enter a Microsoft To Do list name.");
+        else throw new Error("Choose or enter a Microsoft To Do list name.");
         return;
     }
 
@@ -653,21 +575,25 @@ async function exportToMicrosoftTasks(items, requestedListName) {
         if (duplicateGroups > 0) {
             summary += ` ${duplicateGroups} assignment name(s) had multiple existing tasks; only one match was updated and the others were left unchanged.`;
         }
-        alert(summary);
+        if (notifyUser) alert(summary);
     } catch (error) {
         console.error("Microsoft To Do export failed:", error);
-        alert(`Export stopped after creating ${created} and updating ${updated} of ${items.length} task(s): ${error.message}`);
+        if (notifyUser) {
+            alert(`Export stopped after creating ${created} and updating ${updated} of ${items.length} task(s): ${error.message}`);
+        } else {
+            throw error;
+        }
     }
 }
 
-export function initializeExport(method, items, listTitle){
+export function initializeExport(method, items, listTitle, { notify = true } = {}){
     console.log("Export initialized for " + method);
     if (method === "ics"){
         exportToICS(items);
     } else if (method === "google") {
-        return exportToGoogleTasks(items, listTitle);
+        return exportToGoogleTasks(items, listTitle, notify);
     } else if (method === "microsoft") {
-        return exportToMicrosoftTasks(items, listTitle);
+        return exportToMicrosoftTasks(items, listTitle, notify);
     } else {
         console.log("export initialized. invalid method (yeah idk what this is)");
     }

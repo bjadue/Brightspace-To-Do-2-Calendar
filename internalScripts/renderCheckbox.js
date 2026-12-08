@@ -74,6 +74,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const googleButton = document.getElementById('btnConnectGoogle');
     const googleTaskListInput = document.getElementById('googleTaskListInput');
     const googleTaskLists = document.getElementById('googleTaskLists');
+    const googleAutomaticTaskListInput = document.getElementById('googleAutomaticTaskListInput');
+    const googleAutomaticTaskLists = document.getElementById('googleAutomaticTaskLists');
     const googleTaskListStatus = document.getElementById('googleTaskListStatus');
     const exportGoogleButton = document.getElementById('btnExportToGoogle');
     const googleExportingRegion = document.getElementById('googleExportRegion');
@@ -81,15 +83,42 @@ document.addEventListener('DOMContentLoaded', () => {
     const microsoftButton = document.getElementById('btnConnectMS');
     const microsoftTaskListInput = document.getElementById('microsoftTaskListInput');
     const microsoftTaskLists = document.getElementById('microsoftTaskLists');
+    const microsoftAutomaticTaskListInput = document.getElementById('microsoftAutomaticTaskListInput');
+    const microsoftAutomaticTaskLists = document.getElementById('microsoftAutomaticTaskLists');
     const microsoftTaskListStatus = document.getElementById('microsoftTaskListStatus');
     const exportMicrosoftButton = document.getElementById('btnExportToMicrosoft');
     const microsoftExportingRegion = document.getElementById('microsoftExportRegion');
+    const automaticExportEnabled = document.getElementById('automaticExportEnabled');
+    const googleAutomaticExportEnabled = document.getElementById('googleAutomaticExportEnabled');
+    const googleAutomaticExportOption = document.getElementById('googleAutomaticExportOption');
+    const googleAutomaticExportRegion = document.getElementById('googleAutomaticExportRegion');
+    const microsoftAutomaticExportEnabled = document.getElementById('microsoftAutomaticExportEnabled');
+    const microsoftAutomaticExportOption = document.getElementById('microsoftAutomaticExportOption');
+    const microsoftAutomaticExportRegion = document.getElementById('microsoftAutomaticExportRegion');
+    const automaticExportStorageKey = 'automaticExportSettings';
+    let automaticExportSettingsLoaded = false;
+
+    const sendMicrosoftAuthMessage = (type) => new Promise((resolve, reject) => {
+        chrome.runtime.sendMessage({ type }, (response) => {
+            if (chrome.runtime.lastError) {
+                reject(new Error(chrome.runtime.lastError.message));
+                return;
+            }
+            if (!response?.ok) {
+                reject(new Error(response?.error || 'Microsoft authentication failed.'));
+                return;
+            }
+            resolve();
+        });
+    });
 
     const setGoogleConnectionState = (connected) => {
         areWeSignedIn = connected;
         googleButton.textContent = connected ? 'Disconnect Google' : 'Connect Google Tasks';
         googleExportingRegion.hidden = !connected;
         googleTaskListInput.disabled = !connected;
+        googleAutomaticTaskListInput.disabled = !connected;
+        updateAutomaticExportFields();
         if (!connected) {
             googleTaskListInput.value = '';
             googleTaskLists.replaceChildren();
@@ -104,10 +133,12 @@ document.addEventListener('DOMContentLoaded', () => {
             const exporterModule = await exporter;
             const taskLists = await exporterModule.getGoogleTaskLists();
             googleTaskLists.replaceChildren();
+            googleAutomaticTaskLists.replaceChildren();
             taskLists.forEach((taskList) => {
                 const option = document.createElement('option');
                 option.value = taskList.title;
                 googleTaskLists.appendChild(option);
+                googleAutomaticTaskLists.appendChild(option.cloneNode());
             });
             googleTaskListStatus.hidden = true;
         } catch (error) {
@@ -120,6 +151,8 @@ document.addEventListener('DOMContentLoaded', () => {
         microsoftButton.textContent = connected ? 'Disconnect Microsoft To Do' : 'Connect Microsoft To-Do';
         microsoftExportingRegion.hidden = !connected;
         microsoftTaskListInput.disabled = !connected;
+        microsoftAutomaticTaskListInput.disabled = !connected;
+        updateAutomaticExportFields();
         if (!connected) {
             microsoftTaskListInput.value = '';
             microsoftTaskLists.replaceChildren();
@@ -134,10 +167,12 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             const taskLists = await exporterModule.getMicrosoftTaskLists();
             microsoftTaskLists.replaceChildren();
+            microsoftAutomaticTaskLists.replaceChildren();
             taskLists.forEach((taskList) => {
                 const option = document.createElement('option');
                 option.value = taskList.displayName;
                 microsoftTaskLists.appendChild(option);
+                microsoftAutomaticTaskLists.appendChild(option.cloneNode());
             });
             microsoftTaskListStatus.hidden = true;
         } catch (error) {
@@ -154,6 +189,70 @@ document.addEventListener('DOMContentLoaded', () => {
 
     microsoftTaskListInput?.addEventListener('input', () => {
         exportMicrosoftButton.hidden = !microsoftTaskListInput.value.trim();
+    });
+
+    const updateAutomaticExportFields = () => {
+        googleAutomaticExportOption.hidden = !automaticExportEnabled.checked || !areWeSignedIn;
+        microsoftAutomaticExportOption.hidden = !automaticExportEnabled.checked || !isMicrosoftSignedIn;
+        googleAutomaticExportRegion.hidden = !googleAutomaticExportEnabled.checked;
+        microsoftAutomaticExportRegion.hidden = !microsoftAutomaticExportEnabled.checked;
+    };
+
+    const saveAutomaticExportSettings = () => {
+        if (!automaticExportSettingsLoaded) return;
+
+        chrome.storage.local.set({
+            [automaticExportStorageKey]: {
+                enabled: automaticExportEnabled.checked,
+                google: {
+                    enabled: googleAutomaticExportEnabled.checked,
+                    listName: googleAutomaticTaskListInput.value
+                },
+                microsoft: {
+                    enabled: microsoftAutomaticExportEnabled.checked,
+                    listName: microsoftAutomaticTaskListInput.value
+                }
+            }
+        }, () => {
+            if (chrome.runtime.lastError) {
+                console.error('Could not save automatic export settings:', chrome.runtime.lastError.message);
+            }
+        });
+    };
+
+    updateAutomaticExportFields();
+    chrome.storage.local.get(automaticExportStorageKey, (result) => {
+        if (chrome.runtime.lastError) {
+            console.error('Could not load automatic export settings:', chrome.runtime.lastError.message);
+            return;
+        }
+
+        const settings = result[automaticExportStorageKey] || {};
+        automaticExportEnabled.checked = settings.enabled === true;
+        googleAutomaticExportEnabled.checked = settings.google?.enabled === true;
+        googleAutomaticTaskListInput.value = typeof settings.google?.listName === 'string'
+            ? settings.google.listName
+            : '';
+        microsoftAutomaticExportEnabled.checked = settings.microsoft?.enabled === true;
+        microsoftAutomaticTaskListInput.value = typeof settings.microsoft?.listName === 'string'
+            ? settings.microsoft.listName
+            : '';
+        automaticExportSettingsLoaded = true;
+        updateAutomaticExportFields();
+    });
+
+    [
+        automaticExportEnabled,
+        googleAutomaticExportEnabled,
+        microsoftAutomaticExportEnabled
+    ].forEach((checkbox) => {
+        checkbox.addEventListener('change', () => {
+            updateAutomaticExportFields();
+            saveAutomaticExportSettings();
+        });
+    });
+    [googleAutomaticTaskListInput, microsoftAutomaticTaskListInput].forEach((input) => {
+        input.addEventListener('input', saveAutomaticExportSettings);
     });
 
     googleButton?.addEventListener('click', () => {
@@ -212,13 +311,13 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             const exporterModule = await exporter;
             if (isMicrosoftSignedIn) {
-                await exporterModule.disconnectMicrosoft();
+                await sendMicrosoftAuthMessage('microsoft:disconnect');
                 setMicrosoftConnectionState(false);
                 microsoftTaskListStatus.textContent = '';
                 return;
             }
 
-            await exporterModule.connectMicrosoft();
+            await sendMicrosoftAuthMessage('microsoft:connect');
             setMicrosoftConnectionState(true);
             await loadMicrosoftTaskLists();
         } catch (error) {

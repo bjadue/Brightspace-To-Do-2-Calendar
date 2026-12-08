@@ -1,11 +1,21 @@
+import { initializeExport } from "./exporting.js";
+
 const DATABASE_NAME = "assignmentList";
 const DATABASE_VERSION = 3;
 const ASSIGNMENTS_STORE = "assignments";
 const LEGACY_STORAGE_KEY = "cachedAssignments";
+const AUTOMATIC_EXPORT_STORAGE_KEY = "automaticExportSettings";
 
 let databasePromise;
 let migrationPromise;
+let automaticExportQueue = Promise.resolve();
 console.log("Service worker started.");
+
+const MICROSOFT_CLIENT_ID = "530a6006-a467-4100-b55e-f443670873f8";
+const MICROSOFT_AUTH_STORAGE_KEY = "microsoftAuth";
+const MICROSOFT_AUTHORITY = "https://login.microsoftonline.com/common/oauth2/v2.0";
+const MICROSOFT_SCOPES = "offline_access https://graph.microsoft.com/Tasks.ReadWrite";
+
 function openDatabase() {
     return new Promise((resolve, reject) => {
         const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
@@ -218,7 +228,213 @@ async function getReadyDatabase() {
     return db;
 }
 
+function getAutomaticExportSettings() {
+    return new Promise((resolve, reject) => {
+        chrome.storage.local.get(AUTOMATIC_EXPORT_STORAGE_KEY, (result) => {
+            if (chrome.runtime.lastError) {
+                reject(new Error(chrome.runtime.lastError.message));
+                return;
+            }
+            resolve(result[AUTOMATIC_EXPORT_STORAGE_KEY]);
+        });
+    });
+}
+
+async function exportAutomatically(assignments) {
+    const settings = await getAutomaticExportSettings();
+    if (settings?.enabled !== true || !Array.isArray(assignments) || assignments.length === 0) {
+        return;
+    }
+
+    const targets = [
+        { provider: "google", settings: settings.google },
+        { provider: "microsoft", settings: settings.microsoft }
+    ];
+    for (const { provider, settings: target } of targets) {
+        if (target?.enabled !== true) continue;
+        if (typeof target.listName !== "string" || !target.listName.trim()) {
+            console.warn(`Automatic ${provider} export is enabled, but its task list name is empty.`);
+            continue;
+        }
+
+        try {
+            await initializeExport(provider, assignments, target.listName, { notify: false });
+        } catch (error) {
+            console.error(`Automatic ${provider} export failed:`, error);
+        }
+    }
+}
+
+function queueAutomaticExport(assignments) {
+    automaticExportQueue = automaticExportQueue
+        .catch((error) => console.error("Previous automatic export failed:", error))
+        .then(() => exportAutomatically(assignments));
+    return automaticExportQueue;
+}
+
+// from here, dealing with MS login
+function setMicrosoftAuthCache(auth) {
+    return new Promise((resolve, reject) => {
+        chrome.storage.local.set({ [MICROSOFT_AUTH_STORAGE_KEY]: auth }, () => {
+            if (chrome.runtime.lastError) {
+                reject(new Error(chrome.runtime.lastError.message));
+                return;
+            }
+            resolve();
+        });
+    });
+}
+
+function clearMicrosoftAuthCache() {
+    return new Promise((resolve, reject) => {
+        chrome.storage.local.remove(MICROSOFT_AUTH_STORAGE_KEY, () => {
+            if (chrome.runtime.lastError) {
+                reject(new Error(chrome.runtime.lastError.message));
+                return;
+            }
+            resolve();
+        });
+    });
+}
+
+function createRandomBase64Url(byteLength) {
+    const bytes = crypto.getRandomValues(new Uint8Array(byteLength));
+    let binary = "";
+    bytes.forEach((byte) => {
+        binary += String.fromCharCode(byte);
+    });
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function createCodeChallenge(verifier) {
+    const data = new TextEncoder().encode(verifier);
+    const digest = await crypto.subtle.digest("SHA-256", data);
+    let binary = "";
+    new Uint8Array(digest).forEach((byte) => {
+        binary += String.fromCharCode(byte);
+    });
+    return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function launchMicrosoftAuthFlow(url) {
+    return new Promise((resolve, reject) => {
+        chrome.identity.launchWebAuthFlow({ url, interactive: true }, (responseUrl) => {
+            if (chrome.runtime.lastError) {
+                reject(new Error(chrome.runtime.lastError.message));
+                return;
+            }
+            if (!responseUrl) {
+                reject(new Error("Microsoft sign-in did not return a redirect URL."));
+                return;
+            }
+            resolve(responseUrl);
+        });
+    });
+}
+
+async function requestMicrosoftToken(parameters) {
+    const response = await fetch(`${MICROSOFT_AUTHORITY}/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams(parameters)
+    });
+    const responseText = await response.text();
+    let data;
+
+    try {
+        data = JSON.parse(responseText);
+    } catch {
+        throw new Error(
+            `Microsoft sign-in returned an invalid response (${response.status}): ${responseText || response.statusText}`
+        );
+    }
+
+    if (!response.ok) {
+        throw new Error(data.error_description || `Microsoft sign-in returned ${response.status}.`);
+    }
+    if (!data.access_token) {
+        throw new Error("Microsoft sign-in did not return an access token.");
+    }
+    return data;
+}
+
+async function connectMicrosoft() {
+    const redirectUri = chrome.identity.getRedirectURL();
+    const state = createRandomBase64Url(32);
+    const verifier = createRandomBase64Url(64);
+    const challenge = await createCodeChallenge(verifier);
+    const authorizationUrl = new URL(`${MICROSOFT_AUTHORITY}/authorize`);
+    authorizationUrl.search = new URLSearchParams({
+        client_id: MICROSOFT_CLIENT_ID,
+        response_type: "code",
+        response_mode: "query",
+        redirect_uri: redirectUri,
+        scope: MICROSOFT_SCOPES,
+        state,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        prompt: "select_account"
+    }).toString();
+
+    const responseUrl = new URL(await launchMicrosoftAuthFlow(authorizationUrl.toString()));
+    const expectedRedirect = new URL(redirectUri);
+    if (responseUrl.origin !== expectedRedirect.origin || responseUrl.pathname !== expectedRedirect.pathname) {
+        throw new Error("Microsoft sign-in returned an unexpected redirect URL.");
+    }
+    if (responseUrl.searchParams.get("state") !== state) {
+        throw new Error("Microsoft sign-in state validation failed. Please try again.");
+    }
+    if (responseUrl.searchParams.has("error")) {
+        const description = responseUrl.searchParams.get("error_description");
+        throw new Error(description || responseUrl.searchParams.get("error"));
+    }
+
+    const code = responseUrl.searchParams.get("code");
+    if (!code) {
+        throw new Error("Microsoft sign-in did not return an authorization code.");
+    }
+
+    const tokenData = await requestMicrosoftToken({
+        client_id: MICROSOFT_CLIENT_ID,
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: verifier,
+        scope: MICROSOFT_SCOPES
+    });
+    const expiresIn = Number(tokenData.expires_in);
+    await setMicrosoftAuthCache({
+        accessToken: tokenData.access_token,
+        refreshToken: tokenData.refresh_token || null,
+        expiresAt: Date.now() + (Number.isFinite(expiresIn) ? expiresIn : 0) * 1000
+    });
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message?.type === "microsoft:connect" || message?.type === "microsoft:disconnect") {
+        if (!sender.url?.startsWith(chrome.runtime.getURL(""))) {
+            sendResponse({ ok: false, error: "Microsoft authentication must be started from the extension." });
+            return;
+        }
+
+        (async () => {
+            if (message.type === "microsoft:connect") {
+                await connectMicrosoft();
+            } else {
+                await clearMicrosoftAuthCache();
+            }
+            sendResponse({ ok: true });
+        })().catch((error) => {
+            console.error("Microsoft authentication operation failed:", error);
+            sendResponse({
+                ok: false,
+                error: error.message || "Microsoft authentication operation failed."
+            });
+        });
+
+        return true;
+    }
+
     if (message?.type !== "assignments:get" && message?.type !== "assignments:replace") {
         return;
     }
@@ -233,6 +449,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         const assignments = normalizeAssignments(message.assignments, sender.url);
         await replaceAssignments(db, assignments);
+        try {
+            const currentAssignments = await getAllAssignments(db);
+            await queueAutomaticExport(currentAssignments);
+        } catch (error) {
+            console.error("Could not run automatic assignment exports:", error);
+        }
         sendResponse({ ok: true });
     })().catch((error) => {
         console.error("Assignment database operation failed:", error);

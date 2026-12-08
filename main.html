@@ -13,6 +13,10 @@
     }
     body{
       padding: 5px;
+      overflow-y: auto;
+    }
+    [hidden]{
+      display: none !important;
     }
     .container{
       display: flex;
@@ -82,6 +86,24 @@
     .microsoft-task-list-picker .btn[hidden]{
       display: none;
     }
+    .automatic-export{
+      margin-top: 12px;
+      padding-top: 8px;
+      border-top: 1px solid #888;
+    }
+    .automatic-export-option{
+      margin: 8px 0;
+    }
+    .automatic-export-option label{
+      vertical-align: middle;
+    }
+    .automatic-export-list{
+      margin: 4px 0 10px 24px;
+    }
+    .automatic-export-list input{
+      box-sizing: border-box;
+      width: 100%;
+    }
   </style>
   <body>
     <h3>D2L To-Do to Calendar</h3>
@@ -123,6 +145,36 @@
       </div>
       <p id="microsoftTaskListStatus" role="status" aria-live="polite"></p>
     </div>
+
+    <section class="automatic-export" aria-labelledby="automaticExportTitle">
+      <h4 id="automaticExportTitle">Automatic export</h4>
+      <div class="automatic-export-option">
+        <input id="automaticExportEnabled" type="checkbox">
+        <label for="automaticExportEnabled">Export assignments automatically when Brightspace loads</label>
+      </div>
+
+      <div id="googleAutomaticExportOption" class="automatic-export-option" hidden>
+        <input id="googleAutomaticExportEnabled" type="checkbox">
+        <label for="googleAutomaticExportEnabled">Google Tasks</label>
+        <div id="googleAutomaticExportRegion" class="automatic-export-list" hidden>
+          <label for="googleAutomaticTaskListInput">Google Task List</label>
+          <input id="googleAutomaticTaskListInput" type="text" list="googleAutomaticTaskLists"
+            placeholder="Choose or type a list name" disabled>
+          <datalist id="googleAutomaticTaskLists"></datalist>
+        </div>
+      </div>
+
+      <div id="microsoftAutomaticExportOption" class="automatic-export-option" hidden>
+        <input id="microsoftAutomaticExportEnabled" type="checkbox">
+        <label for="microsoftAutomaticExportEnabled">Microsoft To-Do</label>
+        <div id="microsoftAutomaticExportRegion" class="automatic-export-list" hidden>
+          <label for="microsoftAutomaticTaskListInput">Microsoft To Do list</label>
+          <input id="microsoftAutomaticTaskListInput" type="text" list="microsoftAutomaticTaskLists"
+            placeholder="Choose or type a list name" disabled>
+          <datalist id="microsoftAutomaticTaskLists"></datalist>
+        </div>
+      </div>
+    </section>
 
   </body>
 </html>
